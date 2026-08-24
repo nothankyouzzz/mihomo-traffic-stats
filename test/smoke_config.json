@@ -1,0 +1,11 @@
+{
+  "poll_interval_sec": 1,
+  "sample_interval_sec": 5,
+  "flush_interval_sec": 5,
+  "request_timeout_sec": 2,
+  "db": "smoke.db",
+  "log": "smoke.log",
+  "devices": [
+    {"name": "mock-device", "base_url": "http://127.0.0.1:9090", "secret": "", "enabled": true}
+  ]
+}

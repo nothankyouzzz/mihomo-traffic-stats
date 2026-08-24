@@ -1,0 +1,10 @@
+# runtime data (auto-generated / local)
+config.json
+*.db
+*.db-wal
+*.db-shm
+*.log
+
+# python
+__pycache__/
+*.pyc

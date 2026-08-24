@@ -1,0 +1,20 @@
+# Example systemd unit for the conductor.
+# Adjust User and paths to match your environment, then:
+#   sudo install -m 644 clash-traffic-stats.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now clash-traffic-stats
+[Unit]
+Description=Clash traffic stats collector (mihomo multi-device)
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Replace with the user that owns the deployed script
+User=youruser
+ExecStart=/usr/bin/python3 /opt/clash-stats/clash_traffic_stats.py --config /opt/clash-stats/config.json
+WorkingDirectory=/opt/clash-stats
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
