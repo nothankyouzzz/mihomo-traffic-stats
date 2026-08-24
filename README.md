@@ -74,6 +74,8 @@ Requirements: Python 3.8+ (standard library only).
 | `sample_interval_sec` | 60 | device counter sampling interval (seconds) |
 | `flush_interval_sec` | 30 | connection delta flush interval (seconds) |
 | `request_timeout_sec` | 5 | HTTP request timeout |
+| `retention_days` | 30 | keep detail rows this many days, then prune automatically |
+| `maintenance_interval_sec` | 21600 | how often to prune old rows and reclaim space (seconds, 6h) |
 | `db` | `./traffic_stats.db` | SQLite path |
 | `log` | `./traffic_stats.log` | log path (rotating, 5MB×3) |
 | `devices[]` | — | `name` display name; `base_url` e.g. `http://100.x.y.z:9090`; `secret` controller API key; `enabled` collect or not |
@@ -104,6 +106,17 @@ sleep 1
 timeout -s INT 8 python3 clash_traffic_stats.py --config test/smoke_config.json
 python3 clash_traffic_stats.py --config test/smoke_config.json --report --days 1
 ```
+
+## Data retention & maintenance
+
+Detail rows (`conn_deltas`) and device counter samples older than
+`retention_days` are pruned automatically: once at startup and then every
+`maintenance_interval_sec`. The database uses **incremental auto-vacuum**, so
+pruned space is returned to the filesystem instead of leaving dead pages, and
+the file stops growing once the retention window is reached. A plain index on
+`ts` keeps the `--report` scan narrow. With defaults, one device's detail table
+stays in the tens of thousands of rows per day; raise `retention_days` only if
+you really want long history — DB size and report time grow with it.
 
 ## Known limitations
 

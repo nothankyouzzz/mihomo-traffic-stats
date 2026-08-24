@@ -25,6 +25,14 @@ On first run a default config.json is auto-created next to the script; edit
 the devices list in it. When running as a Windows service, prefer absolute
 paths for db / log in config.json.
 
+Data retention
+--------------
+conn_deltas / device_samples rows older than `retention_days` (default 30) are
+pruned automatically — once at startup and then every maintenance_interval_sec
+(default 6h). SQLite runs with incremental auto-vacuum so pruned pages are
+actually returned to the filesystem; without this the detail table would grow
+without bound and --report would scan it all.
+
 Known limitations
 -----------------
 /connections only returns connections that are currently alive; short
@@ -47,13 +55,15 @@ from datetime import date, timedelta
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 DEFAULT_CONFIG = OrderedDict([
-    ("poll_interval_sec", 2),      # /connections poll interval (seconds)
-    ("sample_interval_sec", 60),   # device counter sampling interval (seconds)
-    ("flush_interval_sec", 30),    # connection delta flush interval (seconds)
-    ("request_timeout_sec", 5),    # HTTP request timeout (seconds)
+    ("poll_interval_sec", 2),              # /connections poll interval (seconds)
+    ("sample_interval_sec", 60),           # device counter sampling interval (seconds)
+    ("flush_interval_sec", 30),            # connection delta flush interval (seconds)
+    ("request_timeout_sec", 5),            # HTTP request timeout (seconds)
+    ("retention_days", 30),                # keep detail rows this many days, then prune
+    ("maintenance_interval_sec", 21600),   # prune / reclaim space every N seconds (6h)
     ("db", os.path.join(SCRIPT_DIR, "traffic_stats.db")),
     ("log", os.path.join(SCRIPT_DIR, "traffic_stats.log")),
     ("devices", [
@@ -116,18 +126,34 @@ class Collector(object):
         self.sample_interval = max(5, int(config.get("sample_interval_sec", 60)))
         self.flush_interval = max(5, int(config.get("flush_interval_sec", 30)))
         self.timeout = float(config.get("request_timeout_sec", 5))
+        self.retention_days = max(1, int(config.get("retention_days", 30)))
+        self.maintenance_interval = max(300, int(config.get("maintenance_interval_sec", 21600)))
+        self.last_maintenance = 0.0
         self.devices = [d for d in config.get("devices", []) if d.get("enabled", True)]
         if not self.devices:
             raise SystemExit("devices list is empty or all disabled, check config")
         self.db = sqlite3.connect(db_path)
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA synchronous=NORMAL")
+        self._tune_db()
         self._init_schema()
         self.conn_states = {d["name"]: {} for d in self.devices}
         self.last_sample_ts = {}
         self.last_err_ts = {}
 
     # ---------- internals ----------
+
+    def _tune_db(self):
+        # Enable incremental auto-vacuum once (VACUUM rewrites the file, so only
+        # do it when the flag needs to be flipped). With it, rows pruned by
+        # _maintain() actually shrink the file instead of leaving dead pages.
+        try:
+            mode = self.db.execute("PRAGMA auto_vacuum").fetchone()[0]
+            if mode == 0:
+                self.db.execute("PRAGMA auto_vacuum=INCREMENTAL")
+                self.db.execute("VACUUM")
+        except sqlite3.Error as e:
+            self.log.warning("auto-vacuum setup failed: %s", e)
 
     def _init_schema(self):
         self.db.executescript("""
@@ -156,6 +182,8 @@ class Collector(object):
         );
         CREATE INDEX IF NOT EXISTS idx_samples_device_ts ON device_samples(device, ts);
         CREATE INDEX IF NOT EXISTS idx_deltas_device_ts ON conn_deltas(device, ts);
+        -- plain ts index so the report's ts-range scan stays narrow
+        CREATE INDEX IF NOT EXISTS idx_deltas_ts ON conn_deltas(ts);
         """)
         self.db.commit()
 
@@ -173,6 +201,10 @@ class Collector(object):
         try:
             while True:
                 t0 = time.monotonic()
+                now = time.time()
+                if now - self.last_maintenance >= self.maintenance_interval:
+                    self._maintain(now)
+                    self.last_maintenance = now
                 for dev in self.devices:
                     self._poll_once(dev)
                 try:
@@ -190,6 +222,19 @@ class Collector(object):
             except Exception:
                 pass
             self.db.close()
+
+    def _maintain(self, now):
+        cutoff = int(now) - self.retention_days * 86400
+        try:
+            del_deltas = self.db.execute("DELETE FROM conn_deltas WHERE ts < ?", (cutoff,)).rowcount
+            del_samples = self.db.execute("DELETE FROM device_samples WHERE ts < ?", (cutoff,)).rowcount
+            if del_deltas or del_samples:
+                self.db.execute("PRAGMA incremental_vacuum")
+            self.db.commit()
+            self.log.info("maintenance: pruned %d conn_deltas, %d device_samples "
+                          "(retention %d days)", del_deltas, del_samples, self.retention_days)
+        except sqlite3.Error as e:
+            self._throttled("maint", "error", "maintenance failed: %s", e)
 
     def _poll_once(self, dev):
         name = dev["name"]

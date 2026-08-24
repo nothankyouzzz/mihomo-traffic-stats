@@ -3,6 +3,7 @@
   "sample_interval_sec": 5,
   "flush_interval_sec": 5,
   "request_timeout_sec": 2,
+  "retention_days": 1,
   "db": "smoke.db",
   "log": "smoke.log",
   "devices": [
